@@ -45,12 +45,12 @@
                 <Button DockPanel.Dock="Left" Content="파일 열기" Click="ChooseFile" ToolTip="Ctrl+O"
                         Background="#117A73" Foreground="White" BorderBrush="#117A73"/>
                 <StackPanel x:Name="Tools" DockPanel.Dock="Right" Orientation="Horizontal" IsEnabled="False" Margin="10,0,0,0">
-                    <Button Content="‹" FontSize="20" Click="PreviousPage" ToolTip="이전 페이지" AutomationProperties.Name="이전 페이지"/>
+                    <Button Content="‹" FontSize="20" Click="PreviousPage" ToolTip="이전 페이지 (←)" AutomationProperties.Name="이전 페이지"/>
                     <TextBox x:Name="PageNumber" Width="48" Height="28" Margin="4,0,0,0" VerticalAlignment="Center"
                              TextAlignment="Center" VerticalContentAlignment="Center" BorderBrush="#D4E0E1"
                              AutomationProperties.Name="이동할 페이지 번호" ToolTip="페이지 번호를 입력하고 Enter" LostKeyboardFocus="PageNumberLostFocus"/>
                     <TextBlock x:Name="PageTotal" VerticalAlignment="Center" Margin="5,0" Foreground="#4B666D"/>
-                    <Button Content="›" FontSize="20" Click="NextPage" ToolTip="다음 페이지" AutomationProperties.Name="다음 페이지"/>
+                    <Button Content="›" FontSize="20" Click="NextPage" ToolTip="다음 페이지 (→)" AutomationProperties.Name="다음 페이지"/>
                     <Border Width="1" Background="#D9E5E6" Margin="8,3"/>
                     <Button Content="−" FontSize="16" Click="ZoomOut" ToolTip="축소 (Ctrl+-)" AutomationProperties.Name="축소"/>
                     <TextBlock x:Name="ZoomLabel" Width="55" TextAlignment="Center" VerticalAlignment="Center"/>
@@ -62,7 +62,7 @@
             </DockPanel>
         </Border>
         <Border DockPanel.Dock="Bottom" Background="#F8FBFB" Padding="14,5" BorderThickness="0,1,0,0" BorderBrush="#D9E5E6">
-            <TextBlock x:Name="Status" FontSize="12" Foreground="#46636A" TextTrimming="CharacterEllipsis" Text="QuickPDF 0.1"/>
+            <TextBlock x:Name="Status" FontSize="12" Foreground="#46636A" TextTrimming="CharacterEllipsis" Text="QuickPDF 0.1.1"/>
         </Border>
         <Grid>
             <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"

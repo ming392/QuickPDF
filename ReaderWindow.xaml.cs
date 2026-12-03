@@ -155,7 +155,7 @@ public partial class ReaderWindow : Window
         ZoomLabel.Text = view.Count == 0 ? "" : $"{view.ZoomPercent}%";
         Status.Text = opening ? "PDF를 여는 중…" : notice ??
             (view.CurrentPageFailed ? "이 페이지를 표시할 수 없습니다." :
-                view.Count == 0 ? "QuickPDF 0.1" : "Ctrl+휠로 확대 및 축소");
+                view.Count == 0 ? "QuickPDF 0.1.1" : "Ctrl+휠로 확대 및 축소");
         if (document is { } session && session != sizing && view.HasRenderAttempt)
         {
             sizing = session;
@@ -242,8 +242,10 @@ public partial class ReaderWindow : Window
             {
                 case Key.Up: view.LineUp(); break;
                 case Key.Down: view.LineDown(); break;
-                case Key.Left: view.LineLeft(); break;
-                case Key.Right: view.LineRight(); break;
+                case Key.Left when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): view.LineLeft(); break;
+                case Key.Left: view.GoTo(view.CurrentPage - 1); break;
+                case Key.Right when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): view.LineRight(); break;
+                case Key.Right: view.GoTo(view.CurrentPage + 1); break;
                 case Key.PageUp: view.PageUp(); break;
                 case Key.PageDown: view.PageDown(); break;
                 case Key.Space when e.OriginalSource is System.Windows.Controls.Button: return;
