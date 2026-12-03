@@ -21,6 +21,13 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
     private double[] tops = [];
     private double widest;
     private double scale = PointsToDip;
+    private bool active;
+    private int activation;
+    private SearchHit? searchHit;
+    private int selectionPage = -1;
+    private IReadOnlyList<Rect> selectionBounds = [];
+    private static readonly Brush SearchFill = MakeBrush(Color.FromArgb(110, 255, 180, 10));
+    private static readonly Brush SelectionFill = MakeBrush(Color.FromArgb(110, 35, 127, 219));
     private bool renderRunning;
     private bool renderPending;
     private int fitPage;
@@ -30,16 +37,93 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
     public event Action? Changed;
 
     public int Count => sizes.Length;
-    public int CurrentPage => Count == 0 ? 0 : PageAt(VerticalOffset + Math.Min(MarginSize + 1, ViewportHeight / 2));
+    private double PageProbe => Math.Min(MarginSize + 1, ViewportHeight / 2);
+    public int CurrentPage => Count == 0 ? 0 : PageAt(VerticalOffset + PageProbe);
     public int ZoomPercent => (int)Math.Round(scale / PointsToDip * 100);
     public bool CurrentPageFailed => errors.Contains(CurrentPage);
     public bool HasRenderAttempt { get; private set; }
+
+    private static Brush MakeBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    public void SetActive(bool value)
+    {
+        if (active == value)
+            return;
+        active = value;
+        activation++;
+        if (!active)
+        {
+            renderPending = false;
+            cache.Clear();
+        }
+        Refresh();
+    }
+
+    public ReadingPosition GetReadingPosition() =>
+        new(CurrentPage, Math.Max(0, (VerticalOffset + MarginSize - tops[CurrentPage]) / scale));
+
+    public void RestoreReadingPosition(ReadingPosition position)
+    {
+        if (Count == 0)
+            return;
+        int page = Math.Clamp(position.Page, 0, Count - 1);
+        GoTo(page);
+        if (double.IsFinite(position.Offset) && position.Offset > 0)
+            SetVerticalOffset(tops[page] - MarginSize + Math.Min(Math.Max(0, sizes[page].Height - 1), position.Offset) * scale);
+    }
+
+    public (int Page, Point Position)? TextPosition(Point location, int? fixedPage = null)
+    {
+        if (Count == 0)
+            return null;
+        Point canvas = location + new Vector(HorizontalOffset, VerticalOffset);
+        int page = fixedPage ?? PageAt(canvas.Y);
+        var bounds = PageRect(page);
+        if (fixedPage is null && !bounds.Contains(canvas))
+            return null;
+        return (page, new Point(
+            Math.Clamp((canvas.X - bounds.X) / scale, 0, sizes[page].Width),
+            Math.Clamp((canvas.Y - bounds.Y) / scale, 0, sizes[page].Height)));
+    }
+
+    public void SetTextSelection(int page, IReadOnlyList<Rect> bounds)
+    {
+        selectionPage = page;
+        selectionBounds = bounds;
+        InvalidateVisual();
+    }
+
+    public void SetSearchHit(SearchHit? hit)
+    {
+        searchHit = hit;
+        if (hit is { } found)
+        {
+            if (found.Page != CurrentPage || zoomMode == ZoomMode.Page)
+                GoTo(found.Page);
+            var sheet = PageRect(found.Page);
+            double y = sheet.Y + found.Bounds.Top * scale;
+            double x = sheet.X + found.Bounds.Left * scale;
+            if (y < VerticalOffset + 18 || y + found.Bounds.Height * scale > VerticalOffset + ViewportHeight - 18)
+                SetVerticalOffset(y - ViewportHeight / 3);
+            if (x < HorizontalOffset || x + found.Bounds.Width * scale > HorizontalOffset + ViewportWidth)
+                SetHorizontalOffset(x - ViewportWidth / 3);
+        }
+        InvalidateVisual();
+    }
 
     public void SetDocument(DocumentSession? session)
     {
         document = session;
         cache.Clear();
         errors.Clear();
+        searchHit = null;
+        selectionPage = -1;
+        selectionBounds = [];
         HasRenderAttempt = false;
         sizes = session is null ? [] : new Size[session.Count];
         if (session is not null)
@@ -111,7 +195,7 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
 
     public void UpdateSizes(int start, Size[] dimensions)
     {
-        var location = new Point(ViewportWidth / 2, 0);
+        var location = new Point(ViewportWidth / 2, PageProbe);
         var anchor = Capture(location);
         dimensions.CopyTo(sizes, start);
         Reflow();
@@ -197,7 +281,23 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
                     VisualTreeHelper.GetDpi(this).PixelsPerDip);
                 drawing.DrawText(message, rect.TopLeft + new Vector(12, 12));
             }
+            if (searchHit is { } found && found.Page == index)
+                DrawHighlight(drawing, rect, found.Bounds, SearchFill);
+            if (selectionPage == index)
+            {
+                foreach (var bounds in selectionBounds)
+                    DrawHighlight(drawing, rect, bounds, SelectionFill);
+            }
         }
+    }
+
+    private void DrawHighlight(DrawingContext drawing, Rect page, Rect bounds, Brush fill)
+    {
+        var display = new Rect(page.X + bounds.X * scale, page.Y + bounds.Y * scale,
+            bounds.Width * scale, bounds.Height * scale);
+        display.Intersect(page);
+        if (!display.IsEmpty)
+            drawing.DrawRectangle(fill, null, display);
     }
 
     private IEnumerable<int> VisiblePages()
@@ -219,7 +319,7 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
         InvalidateVisual();
         ScrollOwner?.InvalidateScrollInfo();
         Changed?.Invoke();
-        if (document is null)
+        if (document is null || !active)
             return;
         renderPending = true;
         if (!renderRunning)
@@ -233,21 +333,22 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
     {
         try
         {
-            while (renderPending && document is { } session)
+            while (active && renderPending && document is { } session)
             {
                 renderPending = false;
                 int resolution = Resolution;
+                int currentActivation = activation;
                 var visible = VisiblePages().ToArray();
                 foreach (int index in visible)
                 {
-                    if (!ReferenceEquals(session, document) || renderPending)
+                    if (!active || activation != currentActivation || !ReferenceEquals(session, document) || renderPending)
                         break;
                     if (errors.Contains(index) || cache.Get(index)?.Resolution == resolution)
                         continue;
                     try
                     {
                         var bitmap = await session.Run(pdf => pdf.Render(index, resolution / 256d));
-                        if (ReferenceEquals(session, document) && resolution == Resolution)
+                        if (active && activation == currentActivation && ReferenceEquals(session, document) && resolution == Resolution)
                             cache.Add(new PageCache.Entry(index, resolution, bitmap));
                     }
                     catch (OperationCanceledException) when (session.IsClosed) { break; }
@@ -317,5 +418,3 @@ internal sealed class PdfViewport : FrameworkElement, IScrollInfo
     public void MouseWheelRight() => SetHorizontalOffset(HorizontalOffset + 120);
     public Rect MakeVisible(Visual visual, Rect rectangle) => rectangle;
 }
-
-

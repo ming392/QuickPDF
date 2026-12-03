@@ -1,6 +1,9 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -9,255 +12,208 @@ namespace QuickPDF;
 
 public partial class ReaderWindow : Window
 {
-    private readonly PdfViewport view = new();
-    private DocumentSession? document;
-    private DocumentSession? sizing;
-    private int openVersion;
-    private bool opening;
-    private string? notice;
+    private readonly ReaderPreferences preferences;
+    private readonly Dictionary<string, TabItem> documents = new(StringComparer.OrdinalIgnoreCase);
+    private ReaderPane? activeReader;
+    private bool closed;
 
-    public ReaderWindow()
+    public ReaderWindow() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "QuickPDF", "state.json")) { }
+
+    internal ReaderWindow(string settingsPath)
     {
+        preferences = new ReaderPreferences(settingsPath);
         InitializeComponent();
-        var uri = new Uri("pack://application:,,,/QuickPDF;component/Assets/QuickPDF.ico");
-        using (var iconStream = Application.GetResourceStream(uri).Stream)
-        {
-            var icon = new IconBitmapDecoder(iconStream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            Icon = icon.Frames.OrderByDescending(frame => frame.PixelWidth).First();
-        }
+        using var iconStream = Application.GetResourceStream(
+            new Uri("pack://application:,,,/QuickPDF;component/Assets/QuickPDF.ico")).Stream;
+        var icon = new IconBitmapDecoder(iconStream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        Icon = icon.Frames.OrderByDescending(frame => frame.PixelWidth).First();
         BrandIcon.Source = Icon;
-        Scroller.Content = view;
-        view.ClipToBounds = true;
-        view.Focusable = true;
-        view.Changed += UpdateToolbar;
+        ApplyTheme();
     }
 
     public async Task OpenPdf(string path)
     {
-        int version = ++openVersion;
-        opening = true;
-        notice = null;
-        EmptyMessage.Text = "PDF를 여는 중…";
-        Status.Text = "PDF를 여는 중…";
-        DocumentSession? next = null;
+        if (closed)
+            return;
+
         try
         {
             path = Path.GetFullPath(path);
-            if (!string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("PDF 파일을 선택하세요.");
-            next = await Task.Run(() =>
-            {
-                var pdf = new MuPdfDocument(path);
-                try { return new DocumentSession(pdf, pdf.GetPageSize(0)); }
-                catch { pdf.Dispose(); throw; }
-            });
-            if (version != openVersion)
-            {
-                await next.Close();
-                return;
-            }
+            if (!IsPdf(path))
+                throw new ArgumentException("PDF 파일을 선택하세요.");
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            MessageBox.Show(this, "PDF 파일 경로를 확인하세요.", "QuickPDF", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
 
-            var previous = document;
-            document = next;
-            sizing = null;
-            FileLabel.Text = Path.GetFileName(path);
-            FileLabel.ToolTip = path;
-            Title = $"{FileLabel.Text} — QuickPDF";
-            Empty.Visibility = Visibility.Collapsed;
-            view.SetDocument(next);
-            view.Focus();
-            if (previous is not null)
-                _ = CloseSession(previous);
-        }
-        catch (Exception ex)
+        if (documents.TryGetValue(path, out var existing))
         {
-            if (version != openVersion)
-                return;
-            notice = ex is FileNotFoundException or InvalidDataException ? ex.Message
-                : ex is UnauthorizedAccessException ? "이 PDF에 접근할 수 없습니다."
-                : "PDF를 열 수 없습니다. 파일이 손상되었거나 읽을 수 없는 상태입니다.";
-            System.Diagnostics.Trace.TraceError(ex.ToString());
-            EmptyMessage.Text = notice;
+            Tabs.SelectedItem = existing;
+            FocusTab(existing);
+            await ((ReaderPane)existing.Content).LoadPdf();
+            return;
         }
-        finally
+
+        var pane = new ReaderPane(path, preferences);
+        var tab = new TabItem { Content = pane, ToolTip = path };
+        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        header.Children.Add(new TextBlock
         {
-            if (version == openVersion)
-            {
-                opening = false;
-                UpdateToolbar();
-            }
-        }
+            Text = Path.GetFileName(path), MaxWidth = 156, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var close = new Button
+        {
+            Content = "×", Width = 25, MinWidth = 25, Height = 25, Padding = new Thickness(0),
+            Margin = new Thickness(6, 0, 0, 0), ToolTip = "탭 닫기 (Ctrl+W)"
+        };
+        AutomationProperties.SetName(close, $"{Path.GetFileName(path)} 탭 닫기");
+        close.Click += (_, _) => CloseTab(tab);
+        header.Children.Add(close);
+        tab.Header = header;
+        documents.Add(path, tab);
+        Tabs.Visibility = Visibility.Visible;
+        Welcome.Visibility = Visibility.Collapsed;
+        Tabs.Items.Add(tab);
+        Tabs.SelectedItem = tab;
+        FocusTab(tab);
+        await pane.LoadPdf();
+        if (pane == activeReader && !closed)
+            pane.FocusDocument();
     }
 
-    private static async Task CloseSession(DocumentSession session)
+    internal async Task OpenFiles(IEnumerable<string> paths)
     {
-        try { await session.Close(); }
-        catch (Exception ex) { System.Diagnostics.Trace.TraceError(ex.ToString()); }
+        foreach (var path in paths)
+            await OpenPdf(path);
     }
 
-    protected override void OnClosed(EventArgs e)
-    {
-        ++openVersion;
-        if (document is not null)
-            _ = CloseSession(document);
-        base.OnClosed(e);
-    }
-
-    private async Task LoadDimensions(DocumentSession session)
-    {
-        const int Batch = 64;
-        try
-        {
-            for (int start = 1; start < session.Count; start += Batch)
-            {
-                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-                if (session != document)
-                    return;
-                int first = start;
-                int length = Math.Min(Batch, session.Count - first);
-                var dimensions = await session.Run(pdf =>
-                {
-                    var result = new Size[length];
-                    for (int i = 0; i < length; i++)
-                    {
-                        try { result[i] = pdf.GetPageSize(first + i); }
-                        catch (Exception ex) when (ex is not OutOfMemoryException)
-                        {
-                            result[i] = session.FirstPage;
-                            System.Diagnostics.Trace.TraceError(ex.ToString());
-                        }
-                    }
-                    return result;
-                });
-                if (session != document)
-                    return;
-                view.UpdateSizes(first, dimensions);
-            }
-        }
-        catch (OperationCanceledException) when (session.IsClosed) { }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Trace.TraceError(ex.ToString());
-            if (session == document)
-            {
-                notice = "일부 페이지 크기를 확인할 수 없습니다.";
-                UpdateToolbar();
-            }
-        }
-    }
-
-    private void UpdateToolbar()
-    {
-        Tools.IsEnabled = view.Count > 0;
-        if (!PageNumber.IsKeyboardFocused)
-            PageNumber.Text = view.Count == 0 ? "" : (view.CurrentPage + 1).ToString();
-        PageTotal.Text = view.Count == 0 ? "" : $"/ {view.Count}";
-        ZoomLabel.Text = view.Count == 0 ? "" : $"{view.ZoomPercent}%";
-        Status.Text = opening ? "PDF를 여는 중…" : notice ??
-            (view.CurrentPageFailed ? "이 페이지를 표시할 수 없습니다." :
-                view.Count == 0 ? "QuickPDF 0.1.1" : "Ctrl+휠로 확대 및 축소");
-        if (document is { } session && session != sizing && view.HasRenderAttempt)
-        {
-            sizing = session;
-            _ = LoadDimensions(session);
-        }
-    }
+    private static bool IsPdf(string path) => string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase);
 
     private void ChooseFile(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", CheckFileExists = true };
+        var dialog = new OpenFileDialog { Filter = "PDF (*.pdf)|*.pdf", CheckFileExists = true, Multiselect = true };
         if (dialog.ShowDialog(this) == true)
-            _ = OpenPdf(dialog.FileName);
+            _ = OpenFiles(dialog.FileNames);
     }
 
-    private static string? DroppedPdf(IDataObject data) =>
-        data.GetData(DataFormats.FileDrop) is string[] paths
-            ? paths.FirstOrDefault(p => string.Equals(Path.GetExtension(p), ".pdf", StringComparison.OrdinalIgnoreCase))
-            : null;
+    private void TabChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, Tabs))
+            return;
+        activeReader?.SetActive(false);
+        activeReader = (Tabs.SelectedItem as TabItem)?.Content as ReaderPane;
+        activeReader?.SetActive(true);
+        Title = activeReader is null ? "QuickPDF" : $"{Path.GetFileName(activeReader.FilePath)} — QuickPDF";
+        if (Tabs.SelectedItem is TabItem selected)
+            FocusTab(selected);
+    }
+
+    private void FocusTab(TabItem item)
+    {
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+        {
+            if (!closed && ReferenceEquals(Tabs.SelectedItem, item))
+            {
+                item.BringIntoView();
+                activeReader?.FocusDocument();
+            }
+        }));
+    }
+
+    private void CloseTab(TabItem tab)
+    {
+        var pane = (ReaderPane)tab.Content;
+        documents.Remove(pane.FilePath);
+        Tabs.Items.Remove(tab);
+        pane.Dispose();
+        if (Tabs.Items.Count == 0)
+        {
+            Tabs.Visibility = Visibility.Collapsed;
+            Welcome.Visibility = Visibility.Visible;
+        }
+    }
+
+    private static IEnumerable<string> DroppedPdfs(IDataObject data) =>
+        data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] paths
+            ? paths.Where(IsPdf) : [];
 
     private void CheckDrop(object sender, DragEventArgs e)
     {
-        e.Effects = DroppedPdf(e.Data) is null ? DragDropEffects.None : DragDropEffects.Copy;
+        e.Effects = DroppedPdfs(e.Data).Any() ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
     }
 
     private void OpenDrop(object sender, DragEventArgs e)
     {
-        if (DroppedPdf(e.Data) is { } path)
-            _ = OpenPdf(path);
+        _ = OpenFiles(DroppedPdfs(e.Data));
         e.Handled = true;
     }
-
-    private void HandleWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || view.Count == 0)
-            return;
-        view.Zoom(Math.Pow(1.16, e.Delta / 120d), e.GetPosition(view));
-        e.Handled = true;
-    }
-
-    private void ZoomAtCenter(double factor) => view.Zoom(factor, new Point(view.ViewportWidth / 2, view.ViewportHeight / 2));
-    private void ZoomIn(object sender, RoutedEventArgs e) => ZoomAtCenter(1.16);
-    private void ZoomOut(object sender, RoutedEventArgs e) => ZoomAtCenter(1 / 1.16);
-    private void FitWidth(object sender, RoutedEventArgs e) => view.SetFit(false);
-    private void FitPage(object sender, RoutedEventArgs e) => view.SetFit(true);
-    private void PreviousPage(object sender, RoutedEventArgs e) => view.GoTo(view.CurrentPage - 1);
-    private void NextPage(object sender, RoutedEventArgs e) => view.GoTo(view.CurrentPage + 1);
-    private void PageNumberLostFocus(object sender, KeyboardFocusChangedEventArgs e) => UpdateToolbar();
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) && e.Key == Key.O)
-            ChooseFile(this, e);
-        else if (view.Count == 0)
+        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
             return;
-        else if (PageNumber.IsKeyboardFocused)
+        switch (e.Key)
         {
-            if (e.Key == Key.Enter)
-            {
-                if (int.TryParse(PageNumber.Text, out int page) && page >= 1 && page <= view.Count)
-                    view.GoTo(page - 1);
-                view.Focus();
-            }
-            else if (e.Key == Key.Escape)
-                view.Focus();
-            else
+            case Key.O:
+                ChooseFile(this, e);
+                break;
+            case Key.F when activeReader is not null:
+                activeReader.OpenSearch();
+                break;
+            case Key.P when activeReader is not null:
+                activeReader.PrintDocument();
+                break;
+            case Key.W when Tabs.SelectedItem is TabItem tab:
+                CloseTab(tab);
+                break;
+            case Key.Tab when Tabs.Items.Count > 1:
+                int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1;
+                Tabs.SelectedIndex = (Tabs.SelectedIndex + step + Tabs.Items.Count) % Tabs.Items.Count;
+                break;
+            default:
                 return;
-        }
-        else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
-        {
-            switch (e.Key)
-            {
-                case Key.Add: case Key.OemPlus: ZoomAtCenter(1.16); break;
-                case Key.Subtract: case Key.OemMinus: ZoomAtCenter(1 / 1.16); break;
-                case Key.D1: case Key.NumPad1: view.SetFit(false); break;
-                case Key.D2: case Key.NumPad2: view.SetFit(true); break;
-                case Key.G: PageNumber.Focus(); PageNumber.SelectAll(); break;
-                default: return;
-            }
-        }
-        else
-        {
-            switch (e.Key)
-            {
-                case Key.Up: view.LineUp(); break;
-                case Key.Down: view.LineDown(); break;
-                case Key.Left when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): view.LineLeft(); break;
-                case Key.Left: view.GoTo(view.CurrentPage - 1); break;
-                case Key.Right when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): view.LineRight(); break;
-                case Key.Right: view.GoTo(view.CurrentPage + 1); break;
-                case Key.PageUp: view.PageUp(); break;
-                case Key.PageDown: view.PageDown(); break;
-                case Key.Space when e.OriginalSource is System.Windows.Controls.Button: return;
-                case Key.Space when Keyboard.Modifiers.HasFlag(ModifierKeys.Shift): view.PageUp(); break;
-                case Key.Space: view.PageDown(); break;
-                case Key.Home: view.GoTo(0); break;
-                case Key.End: view.GoTo(view.Count - 1); break;
-                default: return;
-            }
         }
         e.Handled = true;
     }
+
+    private void ToggleTheme(object sender, RoutedEventArgs e)
+    {
+        preferences.SetDark(!preferences.Dark);
+        ApplyTheme();
+    }
+
+    private void ApplyTheme()
+    {
+        bool dark = preferences.Dark;
+        SetBrush("Canvas", dark ? 0x152127 : 0xEEF3F4);
+        SetBrush("Surface", dark ? 0x1D2C33 : 0xFAFCFC);
+        SetBrush("Button", dark ? 0x253841 : 0xF2F7F7);
+        SetBrush("Text", dark ? 0xEDF6F7 : 0x16333A);
+        SetBrush("Muted", dark ? 0xA9C4C8 : 0x4B666D);
+        SetBrush("Border", dark ? 0x39525C : 0xD9E5E6);
+        SetBrush("Accent", dark ? 0x66C9BC : 0x28998D);
+        ThemeButton.Content = dark ? "라이트 모드" : "다크 모드";
+    }
+
+    private void SetBrush(string key, int rgb)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        brush.Freeze();
+        Resources[$"Reader.{key}"] = brush;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        closed = true;
+        foreach (var tab in documents.Values)
+            ((ReaderPane)tab.Content).Dispose();
+        documents.Clear();
+        preferences.Flush();
+        base.OnClosed(e);
+    }
 }
-
-

@@ -1,37 +1,28 @@
 <Window x:Class="QuickPDF.ReaderWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="QuickPDF" Width="1100" Height="840" MinWidth="640" MinHeight="420"
+        Title="QuickPDF" Width="1100" Height="840" MinWidth="650" MinHeight="420"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
-        Background="#EEF3F4" Foreground="#16333A" WindowStartupLocation="CenterScreen"
-        AllowDrop="True" PreviewDragOver="CheckDrop" Drop="OpenDrop" PreviewKeyDown="HandleKey">
+        Background="{DynamicResource Reader.Canvas}" Foreground="{DynamicResource Reader.Text}"
+        WindowStartupLocation="CenterScreen" AllowDrop="True"
+        PreviewDragOver="CheckDrop" Drop="OpenDrop" PreviewKeyDown="HandleKey">
     <Window.Resources>
-        <Style TargetType="Button">
-            <Setter Property="Foreground" Value="#16333A"/>
-            <Setter Property="Background" Value="#F2F7F7"/>
-            <Setter Property="BorderBrush" Value="#D9E5E6"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="MinWidth" Value="34"/>
-            <Setter Property="Height" Value="32"/>
-            <Setter Property="Margin" Value="2,0"/>
-            <Setter Property="Padding" Value="9,0"/>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource Reader.Text}"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="Face" CornerRadius="7" Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              RecognizesAccessKey="True"/>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabFace" Margin="2,0" Padding="9,2,3,2" CornerRadius="7"
+                                Background="{DynamicResource Reader.Button}" BorderBrush="Transparent" BorderThickness="1">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabFace" Property="Background" Value="{DynamicResource Reader.Surface}"/>
+                                <Setter TargetName="TabFace" Property="BorderBrush" Value="{DynamicResource Reader.Accent}"/>
+                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Face" Property="BorderBrush" Value="#5D9C9D"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Face" Property="Opacity" Value="0.72"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Face" Property="Opacity" Value="0.48"/>
+                                <Setter TargetName="TabFace" Property="BorderBrush" Value="{DynamicResource Reader.Accent}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -40,40 +31,39 @@
         </Style>
     </Window.Resources>
     <DockPanel>
-        <Border DockPanel.Dock="Top" Background="#FAFCFC" BorderBrush="#D9E5E6" BorderThickness="0,0,0,1" Padding="12,8">
-            <DockPanel LastChildFill="True">
-                <Button DockPanel.Dock="Left" Content="파일 열기" Click="ChooseFile" ToolTip="Ctrl+O"
+        <Border DockPanel.Dock="Top" Padding="10,6" Background="{DynamicResource Reader.Surface}"
+                BorderBrush="{DynamicResource Reader.Border}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button DockPanel.Dock="Left" Click="ChooseFile" Content="파일 열기" ToolTip="Ctrl+O"
                         Background="#117A73" Foreground="White" BorderBrush="#117A73"/>
-                <StackPanel x:Name="Tools" DockPanel.Dock="Right" Orientation="Horizontal" IsEnabled="False" Margin="10,0,0,0">
-                    <Button Content="‹" FontSize="20" Click="PreviousPage" ToolTip="이전 페이지 (←)" AutomationProperties.Name="이전 페이지"/>
-                    <TextBox x:Name="PageNumber" Width="48" Height="28" Margin="4,0,0,0" VerticalAlignment="Center"
-                             TextAlignment="Center" VerticalContentAlignment="Center" BorderBrush="#D4E0E1"
-                             AutomationProperties.Name="이동할 페이지 번호" ToolTip="페이지 번호를 입력하고 Enter" LostKeyboardFocus="PageNumberLostFocus"/>
-                    <TextBlock x:Name="PageTotal" VerticalAlignment="Center" Margin="5,0" Foreground="#4B666D"/>
-                    <Button Content="›" FontSize="20" Click="NextPage" ToolTip="다음 페이지 (→)" AutomationProperties.Name="다음 페이지"/>
-                    <Border Width="1" Background="#D9E5E6" Margin="8,3"/>
-                    <Button Content="−" FontSize="16" Click="ZoomOut" ToolTip="축소 (Ctrl+-)" AutomationProperties.Name="축소"/>
-                    <TextBlock x:Name="ZoomLabel" Width="55" TextAlignment="Center" VerticalAlignment="Center"/>
-                    <Button Content="+" FontSize="16" Click="ZoomIn" ToolTip="확대 (Ctrl++)" AutomationProperties.Name="확대"/>
-                    <Button Content="너비 맞춤" Click="FitWidth" ToolTip="Ctrl+1"/>
-                    <Button Content="페이지 맞춤" Click="FitPage" ToolTip="Ctrl+2"/>
-                </StackPanel>
-                <TextBlock x:Name="FileLabel" Margin="10,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="ThemeButton" DockPanel.Dock="Right" Click="ToggleTheme" Content="다크 모드" Margin="8,0,0,0"/>
+                <TextBlock Text="QuickPDF" Margin="9,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
             </DockPanel>
         </Border>
-        <Border DockPanel.Dock="Bottom" Background="#F8FBFB" Padding="14,5" BorderThickness="0,1,0,0" BorderBrush="#D9E5E6">
-            <TextBlock x:Name="Status" FontSize="12" Foreground="#46636A" TextTrimming="CharacterEllipsis" Text="QuickPDF 0.1.1"/>
-        </Border>
         <Grid>
-            <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                          CanContentScroll="True" Focusable="False" PreviewMouseWheel="HandleWheel"/>
-            <Border x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#FAFCFC"
-                    BorderBrush="#D6E4E5" BorderThickness="1" CornerRadius="20" Padding="54,35" MinWidth="330">
+            <TabControl x:Name="Tabs" SelectionChanged="TabChanged" Padding="0" Background="Transparent"
+                        BorderThickness="0" Visibility="Collapsed">
+                <TabControl.Template>
+                    <ControlTemplate TargetType="TabControl">
+                        <DockPanel KeyboardNavigation.TabNavigation="Local">
+                            <ScrollViewer x:Name="TabScroll" DockPanel.Dock="Top" HorizontalScrollBarVisibility="Auto"
+                                          VerticalScrollBarVisibility="Disabled" Focusable="False"
+                                          Background="{DynamicResource Reader.Canvas}" Padding="8,5">
+                                <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1"/>
+                            </ScrollViewer>
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+                        </DockPanel>
+                    </ControlTemplate>
+                </TabControl.Template>
+            </TabControl>
+            <Border x:Name="Welcome" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="{DynamicResource Reader.Surface}" BorderBrush="{DynamicResource Reader.Border}"
+                    BorderThickness="1" CornerRadius="20" Padding="54,35" MinWidth="330">
                 <StackPanel HorizontalAlignment="Center">
                     <Image x:Name="BrandIcon" Width="64" Height="64" Margin="0,0,0,12"/>
                     <TextBlock Text="QuickPDF" FontSize="32" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                    <TextBlock x:Name="EmptyMessage" Text="PDF를 여기에 놓으세요" Foreground="#4B666D"
-                               Margin="0,8,0,16" HorizontalAlignment="Center" TextWrapping="Wrap" MaxWidth="360"/>
+                    <TextBlock Text="PDF를 여기에 놓으세요" Foreground="{DynamicResource Reader.Muted}"
+                               Margin="0,8,0,16" HorizontalAlignment="Center"/>
                     <Button Content="PDF 열기" Click="ChooseFile" HorizontalAlignment="Center" Padding="18,0"
                             Background="#117A73" Foreground="White" BorderBrush="#117A73"/>
                 </StackPanel>
